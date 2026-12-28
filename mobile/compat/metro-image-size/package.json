@@ -1,0 +1,9 @@
+{
+  "name": "@office-toolkit/metro-image-size",
+  "private": true,
+  "version": "1.0.0",
+  "main": "index.cjs",
+  "dependencies": {
+    "image-size": "2.4.0"
+  }
+}

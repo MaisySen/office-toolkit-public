@@ -15,10 +15,10 @@ keys or release jobs.
 
 ## Development scope
 
-Use a disposable development environment and synthetic documents. The Expo
-SDK 52 build tools have outstanding dependency advisories, including one
-for the tar package. Keep untrusted archives out of the build environment.
-This project distributes source only. It has no prebuilt or signed downloads.
+Use a disposable development environment and synthetic documents. The
+[mobile build instructions](mobile/README.md) explain the Node version,
+compatibility packages and dependency checks. Keep untrusted archives out
+of the build environment. This project distributes source only.
 
 ## Status
 
