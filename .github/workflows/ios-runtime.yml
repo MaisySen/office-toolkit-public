@@ -21,7 +21,7 @@ concurrency:
 jobs:
   runtime:
     runs-on: ${{ inputs.intel && 'macos-26-intel' || 'macos-latest' }}
-    timeout-minutes: 60
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,7 +69,7 @@ jobs:
         working-directory: mobile
         run: npm ci
       - name: Build the app for the simulator
-        timeout-minutes: 30
+        timeout-minutes: 40
         working-directory: mobile
         env:
           CI: 1
@@ -93,6 +93,30 @@ jobs:
             -derivedDataPath build/dd \
             CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO \
             ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY=- build
+      - name: Start Keycloak, Mailpit and the toolkit app
+        timeout-minutes: 10
+        run: |
+          KC_BOOTSTRAP_ADMIN_USERNAME=admin \
+          KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+          /tmp/keycloak-26.8.1/bin/kc.sh start-dev --http-port 8080 \
+            > /tmp/kc.log 2>&1 &
+          kc_pid=$!
+          /tmp/mailpit --listen 127.0.0.1:8025 --smtp-listen 127.0.0.1:1025 > /tmp/mailpit.log 2>&1 &
+          # Verify the test stack before the simulator consumes RAM.
+          deadline=$((SECONDS + 300))
+          while (( SECONDS < deadline )); do
+            kill -0 "$kc_pid" 2>/dev/null || { echo 'Keycloak process exited during boot'; exit 1; }
+            curl -sf --max-time 5 http://127.0.0.1:8080/realms/master >/dev/null && break
+            sleep 2
+          done
+          curl -sf --max-time 5 http://127.0.0.1:8080/realms/master >/dev/null \
+            || { echo 'Keycloak master realm did not become ready'; exit 1; }
+          # The simulator can blackhole localhost over IPv6 (KC binds
+          # 127.0.0.1 only), so every app-facing URL is the numeric IP,
+          # and the minted iss must match it end to end.
+          KC_BASE=http://127.0.0.1:8080 \
+          PUBLIC_ISSUER=http://127.0.0.1:8080/realms/office-toolkit \
+            python3 scripts/ci_runtime_stack.py > /tmp/stack.log 2>&1 || { echo 'Synthetic realm setup or Flask startup failed'; exit 1; }
       - name: Verify and boot an installed simulator runtime
         timeout-minutes: 15
         run: |
@@ -113,26 +137,6 @@ jobs:
           }
           echo "installing $APP_PATH"
           xcrun simctl install booted "$APP_PATH"
-      - name: Start Keycloak, Mailpit and the toolkit app
-        timeout-minutes: 10
-        run: |
-          KC_BOOTSTRAP_ADMIN_USERNAME=admin \
-          KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
-          /tmp/keycloak-26.8.1/bin/kc.sh start-dev --http-port 8080 \
-            > /tmp/kc.log 2>&1 &
-          /tmp/mailpit --listen 127.0.0.1:8025 --smtp-listen 127.0.0.1:1025 > /tmp/mailpit.log 2>&1 &
-          for i in $(seq 1 60); do
-            curl -sf --max-time 5 http://localhost:8080/realms/master >/dev/null && break
-            sleep 2
-          done
-          curl -sf --max-time 5 http://localhost:8080/realms/master >/dev/null \
-            || { echo 'kc readiness check failed'; exit 1; }
-          # The simulator can blackhole localhost over IPv6 (KC binds
-          # 127.0.0.1 only), so every app-facing URL is the numeric IP,
-          # and the minted iss must match it end to end.
-          KC_BASE=http://localhost:8080 \
-          PUBLIC_ISSUER=http://127.0.0.1:8080/realms/office-toolkit \
-            python3 scripts/ci_runtime_stack.py > /tmp/stack.log 2>&1 || { echo 'kc readiness check failed'; exit 1; }
       - name: Start Metro and warm the ios bundle
         timeout-minutes: 8
         working-directory: mobile
@@ -179,7 +183,7 @@ jobs:
         run: |
           curl -sf --max-time 30 \
             http://127.0.0.1:8080/realms/office-toolkit/.well-known/openid-configuration \
-            > /dev/null || { echo 'kc readiness check failed'; exit 1; }
+            > /dev/null || { echo 'Mobile realm discovery failed after simulator boot'; exit 1; }
           curl -s --max-time 30 -o /dev/null -w 'authorize warm: %{http_code}\n' \
             'http://127.0.0.1:8080/realms/office-toolkit/protocol/openid-connect/auth?client_id=office-toolkit-mobile&redirect_uri=officetoolkit%3A%2F%2Fauth&response_type=code&scope=openid&code_challenge_method=S256&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM'
           python3 - <<'PYEOF'
