@@ -39,7 +39,24 @@ jobs:
             libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-draw \
             tesseract-ocr tesseract-ocr-nep fonts-dejavu-core ocrmypdf qpdf
           tesseract --list-langs | grep -Fx nep
+      - name: Install FFmpeg and FFprobe for the media tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Use a monthly LGPL build with OpenH264. Daily builds expire quickly.
+          tools="$RUNNER_TEMP/media"
+          mkdir -p "$tools"
+          curl --retry 3 -fsSL -o "$tools/tools.tar.xz" \
+            https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-linux64-lgpl-shared-8.1.tar.xz
+          (cd "$tools" && echo '179ac9ed630bb93420b17fd21a4c790cf32e10e6a171ea40decff096d103f727  tools.tar.xz' | sha256sum -c -)
+          tar -xJf "$tools/tools.tar.xz" -C "$tools" --strip-components=1
+          export LD_LIBRARY_PATH="$tools/lib"
+          "$tools/bin/ffmpeg" -hide_banner -encoders > "$tools/encoders"
+          grep -w libopenh264 "$tools/encoders"
+          "$tools/bin/ffprobe" -version
+          echo "$tools/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$tools/lib" >> "$GITHUB_ENV"
       - name: Python dependencies
         run: pip install -r requirements.txt pytest
       - name: Run tests
-        run: python3 -m pytest tests/ -q
+        run: python3 -m pytest tests/ -q -rs
