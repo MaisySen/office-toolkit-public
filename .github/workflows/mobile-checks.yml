@@ -31,6 +31,7 @@ jobs:
       - name: Audit dependencies and test tooling compatibility
         run: |
           npm audit
+          npm ls tar image-size
           node --test compat/check.cjs
       - name: Typecheck
         run: npx tsc --noEmit

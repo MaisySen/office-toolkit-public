@@ -54,13 +54,13 @@
     "ws@7": "7.5.16",
     "ws@8": "8.23.4",
     "@expo/cli": {
-      "tar": "file:../../../compat/expo-tar"
+      "tar": "file:./compat/expo-tar"
     },
     "cacache": {
       "tar": "8.2.3"
     },
     "metro": {
-      "image-size": "file:../../compat/metro-image-size"
+      "image-size": "file:./compat/metro-image-size"
     }
   },
   "engines": {

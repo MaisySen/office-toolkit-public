@@ -37,8 +37,8 @@ Use synthetic files and test accounts for the Maestro flows in `e2e/`.
 
 Expo SDK 52 and Metro 0.81 expect earlier interfaces for tar extraction
 and image dimensions. Two small packages under `compat/` adapt those calls
-to the maintained packages in the lockfile. npm resolves each local override
-relative to its requesting package. Keep the directory layout intact.
+to the maintained packages in the lockfile. The overrides point to local packages under the mobile project root.
+Keep the committed lockfile and use npm ci to preserve package links.
 
 After upgrading Expo or Metro, check whether their native interfaces let you
 remove these overrides. Run a fresh install, an Android prebuild, and both
