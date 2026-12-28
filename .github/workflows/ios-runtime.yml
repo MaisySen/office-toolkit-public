@@ -41,7 +41,11 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
       - name: Install the toolkit's Python dependencies
-        run: pip install -r requirements.txt
+        # Use the newest compatible wheel for each CPU. Intel builds of
+        # pikepdf from source require extra system headers for libqpdf.
+        run: |
+          python3 -m pip install --only-binary=pikepdf -r requirements.txt
+          python3 -c 'import pikepdf, reportlab, PIL; print("PDF libraries loaded", pikepdf.__version__)'
       - name: Download Keycloak and Mailpit
         run: |
           curl --retry 3 -sfL -o /tmp/kc.tar.gz \
