@@ -67,12 +67,18 @@ appId: org.example.officetoolkit
       text: "PDF to JPEG"
     direction: DOWN
     timeout: 30000
+- waitForAnimationToEnd:
+    timeout: 5000
 - assertVisible: "PDF to JPEG"
-- tapOn: "PDF to JPEG"
+- tapOn:
+    text: "PDF to JPEG"
+    retryTapIfNoChange: true
 - extendedWaitUntil:
     visible: "Choose file and run"
     timeout: 30000
-- tapOn: "Choose file and run"
+- tapOn:
+    text: "Choose file and run"
+    retryTapIfNoChange: true
 # The sample was placed in the On My iPhone provider storage by the
 # workflow. On the current runner image (iOS 26) the system document
 # picker opens on its Recents tab (empty on a fresh simulator), so switch to the

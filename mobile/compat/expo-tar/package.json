@@ -1,0 +1,9 @@
+{
+  "name": "@office-toolkit/expo-tar",
+  "private": true,
+  "version": "1.0.0",
+  "main": "index.cjs",
+  "dependencies": {
+    "tar": "8.2.3"
+  }
+}

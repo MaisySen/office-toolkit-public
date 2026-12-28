@@ -28,6 +28,11 @@ jobs:
           cache-dependency-path: mobile/package-lock.json
       - name: Install JS dependencies
         run: npm ci
+      - name: Audit dependencies and test tooling compatibility
+        run: |
+          npm audit
+          npm ls tar image-size
+          node --test compat/check.cjs
       - name: Typecheck
         run: npx tsc --noEmit
       - name: Unit and component tests
