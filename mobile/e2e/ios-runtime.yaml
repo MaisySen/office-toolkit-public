@@ -7,7 +7,9 @@ appId: org.example.officetoolkit
 # A cold Metro cache leaves the debug build at "Bundling 99%" past the
 # default assert timeout; give the first screen a long, explicit wait.
 - extendedWaitUntil:
-    visible: "Sign in"
+    visible:
+      text: "Sign in"
+      enabled: true
     timeout: 120000
 - tapOn: "Sign in"
 # iOS shows the "Wants to Use localhost to Sign In" consent sheet on
@@ -41,6 +43,18 @@ appId: org.example.officetoolkit
     direction: DOWN
     timeout: 30000
 - tapOn: "Sign In"
+# A fresh simulator can show a password-save sheet on the return trip.
+- extendedWaitUntil:
+    visible: "(Not Now|Sign out|Merge PDFs)"
+    timeout: 120000
+- runFlow:
+    when:
+      visible: "Not Now"
+    commands:
+      - tapOn: "Not Now"
+- extendedWaitUntil:
+    visible: "Sign out"
+    timeout: 60000
 # Back in the app, the authenticated operation list comes from the live
 # API over the bearer token the session just minted.
 # Wait for the list itself, then scroll: the operation sits below the
@@ -55,7 +69,9 @@ appId: org.example.officetoolkit
     timeout: 30000
 - assertVisible: "PDF to JPEG"
 - tapOn: "PDF to JPEG"
-- assertVisible: "Choose file and run"
+- extendedWaitUntil:
+    visible: "Choose file and run"
+    timeout: 30000
 - tapOn: "Choose file and run"
 # The sample was placed in the On My iPhone provider storage by the
 # workflow. On the current runner image (iOS 26) the system document
@@ -63,9 +79,14 @@ appId: org.example.officetoolkit
 # Browse tab first, then open On My iPhone unless Browse already shows
 # the sample.
 - extendedWaitUntil:
-    visible: "Browse"
-    timeout: 30000
-- tapOn: "Browse"
+    visible: "(Browse|On My iPhone|runtime-sample.*)"
+    timeout: 60000
+- runFlow:
+    when:
+      visible: "Browse"
+      notVisible: "runtime-sample.*"
+    commands:
+      - tapOn: "Browse"
 - waitForAnimationToEnd:
     timeout: 5000
 - runFlow:
@@ -74,14 +95,38 @@ appId: org.example.officetoolkit
     commands:
       - extendedWaitUntil:
           visible: "On My iPhone"
-          timeout: 15000
+          timeout: 45000
       - tapOn: "On My iPhone"
 # The iOS 26 Files grid hides extensions and labels the sample
 # "runtime-sample"; match with or without the extension.
 - extendedWaitUntil:
     visible: "runtime-sample.*"
-    timeout: 15000
-- tapOn: "runtime-sample.*"
+    timeout: 45000
+# The filename child and tappable document cell have different hit areas.
+# Prefer the cell's identifier, then its accessible label on other iOS versions.
+- runFlow:
+    when:
+      visible:
+        id: "runtime-sample, pdf"
+    commands:
+      - tapOn:
+          id: "runtime-sample, pdf"
+          retryTapIfNoChange: true
+- waitForAnimationToEnd:
+    timeout: 5000
+- runFlow:
+    when:
+      visible: "runtime-sample.*"
+      notVisible: "Choose file and run"
+    commands:
+      - tapOn:
+          text: "runtime-sample.*"
+          retryTapIfNoChange: true
+- runFlow:
+    when:
+      visible: "Open"
+    commands:
+      - tapOn: "Open"
 # The app runs the operation server-side, writes the result ZIP and
 # shows its own result line with a Share button. Maestro matches text
 # as a full regular expression, so the pattern covers the file name.

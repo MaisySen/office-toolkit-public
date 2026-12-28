@@ -47,26 +47,6 @@ jobs:
             https://github.com/axllent/mailpit/releases/download/v1.35.1/mailpit-darwin-arm64.tar.gz
           echo 'b4a10f859ceaef30f19aa320571a4ea0c885d127e67dcede2bb4da66dd15443a  /tmp/mailpit.tar.gz' | shasum -a 256 -c -
           tar -xzf /tmp/mailpit.tar.gz -C /tmp mailpit
-      - name: Start Keycloak, Mailpit and the toolkit app
-        timeout-minutes: 10
-        run: |
-          KC_BOOTSTRAP_ADMIN_USERNAME=admin \
-          KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
-          /tmp/keycloak-26.8.1/bin/kc.sh start-dev --http-port 8080 \
-            > /tmp/kc.log 2>&1 &
-          /tmp/mailpit --listen 127.0.0.1:8025 --smtp-listen 127.0.0.1:1025 > /tmp/mailpit.log 2>&1 &
-          for i in $(seq 1 60); do
-            curl -sf --max-time 5 http://localhost:8080/realms/master >/dev/null && break
-            sleep 2
-          done
-          curl -sf --max-time 5 http://localhost:8080/realms/master >/dev/null \
-            || { echo 'kc readiness check failed'; exit 1; }
-          # The simulator can blackhole localhost over IPv6 (KC binds
-          # 127.0.0.1 only), so every app-facing URL is the numeric IP,
-          # and the minted iss must match it end to end.
-          KC_BASE=http://localhost:8080 \
-          PUBLIC_ISSUER=http://127.0.0.1:8080/realms/office-toolkit \
-            python3 scripts/ci_runtime_stack.py > /tmp/stack.log 2>&1 || { echo 'kc readiness check failed'; exit 1; }
       - name: Install JS dependencies
         working-directory: mobile
         run: npm ci
@@ -94,7 +74,7 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build/dd \
             CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=- build
+            ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY=- build
       - name: Verify and boot an installed simulator runtime
         timeout-minutes: 15
         run: |
@@ -115,6 +95,26 @@ jobs:
           }
           echo "installing $APP_PATH"
           xcrun simctl install booted "$APP_PATH"
+      - name: Start Keycloak, Mailpit and the toolkit app
+        timeout-minutes: 10
+        run: |
+          KC_BOOTSTRAP_ADMIN_USERNAME=admin \
+          KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+          /tmp/keycloak-26.8.1/bin/kc.sh start-dev --http-port 8080 \
+            > /tmp/kc.log 2>&1 &
+          /tmp/mailpit --listen 127.0.0.1:8025 --smtp-listen 127.0.0.1:1025 > /tmp/mailpit.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -sf --max-time 5 http://localhost:8080/realms/master >/dev/null && break
+            sleep 2
+          done
+          curl -sf --max-time 5 http://localhost:8080/realms/master >/dev/null \
+            || { echo 'kc readiness check failed'; exit 1; }
+          # The simulator can blackhole localhost over IPv6 (KC binds
+          # 127.0.0.1 only), so every app-facing URL is the numeric IP,
+          # and the minted iss must match it end to end.
+          KC_BASE=http://localhost:8080 \
+          PUBLIC_ISSUER=http://127.0.0.1:8080/realms/office-toolkit \
+            python3 scripts/ci_runtime_stack.py > /tmp/stack.log 2>&1 || { echo 'kc readiness check failed'; exit 1; }
       - name: Start Metro and warm the ios bundle
         timeout-minutes: 8
         working-directory: mobile
@@ -157,16 +157,26 @@ jobs:
           }
           echo "$MAESTRO_DIR/bin" >> "$GITHUB_PATH"
       - name: Re-warm Keycloak after the build window
-        # KC sat idle through ~40 minutes of xcodebuild on a
-        # memory-pressured runner; the simulator's auth session stalled
-        # on a blank page, consistent with a paged-out JVM. Warm the
-        # exact routes the login flow hits before Maestro starts.
+        # Warm the login routes and check the mobile audience before Maestro.
         run: |
           curl -sf --max-time 30 \
             http://127.0.0.1:8080/realms/office-toolkit/.well-known/openid-configuration \
             > /dev/null || { echo 'kc readiness check failed'; exit 1; }
           curl -s --max-time 30 -o /dev/null -w 'authorize warm: %{http_code}\n' \
             'http://127.0.0.1:8080/realms/office-toolkit/protocol/openid-connect/auth?client_id=office-toolkit-mobile&redirect_uri=officetoolkit%3A%2F%2Fauth&response_type=code&scope=openid&code_challenge_method=S256&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM'
+          python3 - <<'PYEOF'
+          import requests
+          issuer = "http://127.0.0.1:8080/realms/office-toolkit"
+          res = requests.post(issuer + "/protocol/openid-connect/token", timeout=30,
+                              data=dict(grant_type="password", client_id="office-toolkit-mobile",
+                                        username="runtime.user@example.com", password="runtime-pass-123"))
+          res.raise_for_status()
+          ops = requests.get("http://127.0.0.1:5000/api/operations", timeout=30,
+                             headers={"Authorization": "Bearer " + res.json()["access_token"]})
+          ops.raise_for_status()
+          assert any(op["slug"] == "merge" for op in ops.json()["operations"])
+          print("Synthetic mobile authorization and operation list verified")
+          PYEOF
       - name: Seed the runtime sample into the Files app
         # The document picker browses the On My iPhone provider
         # storage; drop the sample into its shared container so the
@@ -174,19 +184,58 @@ jobs:
         run: |
           python3 -c "from reportlab.pdfgen import canvas; c = canvas.Canvas('/tmp/runtime-sample.pdf'); c.drawString(72, 720, 'runtime proof page'); c.save()"
           DEV=$(xcrun simctl list devices -j | python3 -c "import json,sys; d=json.load(sys.stdin); print(next(v['udid'] for r in d['devices'].values() for v in r if v['state']=='Booted'))")
-          STORE=$(find "$HOME/Library/Developer/CoreSimulator/Devices/$DEV/data/Containers/Shared/AppGroup" -maxdepth 2 -name 'File Provider Storage' -type d | head -1)
-          if [ -z "$STORE" ]; then
-            echo 'File Provider Storage container not found'; exit 1
-          fi
-          cp /tmp/runtime-sample.pdf "$STORE/runtime-sample.pdf"
+          # Several providers have a directory named File Provider Storage.
+          # Identify the simulator's local provider from its container metadata.
+          export DEV
+          python3 - <<'PYEOF'
+          import os, pathlib, plistlib, shutil
+          root = pathlib.Path.home() / "Library/Developer/CoreSimulator/Devices" / os.environ["DEV"]
+          groups = root / "data/Containers/Shared/AppGroup"
+          local = []
+          for directory in groups.iterdir():
+              info = directory / ".com.apple.mobile_container_manager.metadata.plist"
+              if not info.is_file():
+                  continue
+              meta = plistlib.loads(info.read_bytes())
+              name = str(meta.get("MCMMetadataIdentifier", "")).lower()
+              if name.endswith("fileprovider.localstorage"):
+                  local.append(directory / "File Provider Storage")
+          assert len(local) == 1, "Expected one On My iPhone storage group"
+          local[0].mkdir(exist_ok=True)
+          sample = shutil.copyfile("/tmp/runtime-sample.pdf", local[0] / "runtime-sample.pdf")
+          assert sample.read_bytes().startswith(b"%PDF")
+          print("Synthetic sample installed in local Files provider")
+          PYEOF
       - name: Drive sign-in and the operation screen
         timeout-minutes: 15
         env:
           # The XCUITest driver can take minutes to install and start on
           # a cold CI simulator; Maestro's default startup timeout is
           # too tight and fails before the app is ever launched.
-          MAESTRO_DRIVER_STARTUP_TIMEOUT: '300000'
-        run: maestro test mobile/e2e/ios-runtime.yaml > /tmp/flow.log 2>&1 || { echo 'UI flow failed'; exit 1; }
+          MAESTRO_DRIVER_STARTUP_TIMEOUT: '480000'
+        run: |
+          if ! maestro test mobile/e2e/ios-runtime.yaml >/tmp/flow.log 2>&1; then
+            # Only print command numbers, known checkpoints and response codes.
+            python3 - <<'PYEOF'
+          import json, re
+          from pathlib import Path
+          log = Path("/tmp/flow.log").read_text(errors="replace")
+          for marker in ("Sign in", "Username or email", "Sign In", "Sign out", "Merge PDFs",
+                         "PDF to JPEG", "Choose file and run", "Browse", "On My iPhone",
+                         "runtime-sample", "Done:", "driver", "timeout"):
+              if marker in log:
+                  print("Flow referenced", marker)
+          for path in (Path.home() / ".maestro/tests").glob("*/commands*.json"):
+              rows = json.loads(path.read_text())
+              for i, row in enumerate(rows):
+                  if row.get("metadata", {}).get("status") == "FAILED":
+                      print("Failed Maestro command number", i+1)
+          server = Path("/tmp/flask.log").read_text(errors="replace")
+          for endpoint, status in re.findall(r'(/api/operations|/api/run/to-jpeg) HTTP/[0-9.]+" ([0-9]{3})', server):
+              print(endpoint, status)
+          PYEOF
+            exit 1
+          fi
       - name: Verify the app's converted pages
         run: |
           APP_DATA=$(xcrun simctl get_app_container booted org.example.officetoolkit data)
