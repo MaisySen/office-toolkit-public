@@ -1,6 +1,11 @@
 name: ios-runtime
 on:
   workflow_dispatch:
+    inputs:
+      intel:
+        description: Use the standard Intel runner if the arm64 queue is full
+        type: boolean
+        default: false
   push:
     paths:
       - ".github/workflows/ios-runtime.yml"
@@ -15,7 +20,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   runtime:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.intel && 'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,9 +48,18 @@ jobs:
             https://github.com/keycloak/keycloak/releases/download/26.8.1/keycloak-26.8.1.tar.gz
           echo '4e2740b181faa2ea623a1c2ecf00855935311e546046e2f857615a47ed24cbe8  /tmp/kc.tar.gz' | shasum -a 256 -c -
           tar -xzf /tmp/kc.tar.gz -C /tmp
+          case "$(uname -m)" in
+            arm64)
+              platform=arm64
+              checksum=b4a10f859ceaef30f19aa320571a4ea0c885d127e67dcede2bb4da66dd15443a ;;
+            x86_64)
+              platform=amd64
+              checksum=53ef44158d9219f17f6373f7f5abee0febe65f1affecff3808b2390e7932484b ;;
+            *) echo "Unsupported CPU"; exit 1 ;;
+          esac
           curl --retry 3 -sfL -o /tmp/mailpit.tar.gz \
-            https://github.com/axllent/mailpit/releases/download/v1.35.1/mailpit-darwin-arm64.tar.gz
-          echo 'b4a10f859ceaef30f19aa320571a4ea0c885d127e67dcede2bb4da66dd15443a  /tmp/mailpit.tar.gz' | shasum -a 256 -c -
+            "https://github.com/axllent/mailpit/releases/download/v1.35.1/mailpit-darwin-$platform.tar.gz"
+          echo "$checksum  /tmp/mailpit.tar.gz" | shasum -a 256 -c -
           tar -xzf /tmp/mailpit.tar.gz -C /tmp mailpit
       - name: Install JS dependencies
         working-directory: mobile
