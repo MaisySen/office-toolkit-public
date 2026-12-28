@@ -1,0 +1,51 @@
+name: android-apk
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/android-apk.yml"
+      - "mobile/**"
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  apk:
+    timeout-minutes: 60
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Install JS dependencies
+        run: npm ci
+      - name: Generate the native Android project
+        run: npx expo prebuild --platform android --non-interactive --no-install --clean
+        env:
+          CI: 1
+      - name: Align Kotlin with the version React Native actually applies
+        # RN 0.76's version catalog pins the Kotlin Gradle Plugin to
+        # 1.9.24, while the prebuild template's ext default (1.9.25) only
+        # drives expo-modules-core's compose-compiler map, producing a
+        # 1.5.15-compiler/1.9.24-plugin mismatch. Pinning the template's
+        # own property to 1.9.24 selects compose compiler 1.5.14, the
+        # pairing in expo-modules-core's compatibility map.
+        working-directory: mobile/android
+        run: echo "android.kotlinVersion=1.9.24" >> gradle.properties
+      - name: Build debug APK with the runner's preinstalled Android SDK
+        working-directory: mobile/android
+        run: ./gradlew assembleDebug --no-daemon
+        # Build only. The runner discards the APK when this job ends.

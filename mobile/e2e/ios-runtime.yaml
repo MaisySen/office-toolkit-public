@@ -1,0 +1,90 @@
+appId: org.example.officetoolkit
+---
+# Real sign-in against the live Keycloak on the runner, then the
+# authenticated operation screen and conversion of a synthetic PDF.
+- launchApp:
+    clearState: true
+# A cold Metro cache leaves the debug build at "Bundling 99%" past the
+# default assert timeout; give the first screen a long, explicit wait.
+- extendedWaitUntil:
+    visible: "Sign in"
+    timeout: 120000
+- tapOn: "Sign in"
+# iOS shows the "Wants to Use localhost to Sign In" consent sheet on
+# every fresh-install auth prompt; the conditional check raced the
+# sheet before, so wait for it deterministically.
+# The sheet took ~22s to present on a post-build runner once; it beat
+# a 20s wait by two seconds and the failure screenshot caught it.
+- extendedWaitUntil:
+    visible: "Continue"
+    timeout: 60000
+- tapOn: "Continue"
+# A paged-out Keycloak can need well over 30s for its first page.
+- extendedWaitUntil:
+    visible: "Username or email"
+    timeout: 90000
+- tapOn: "Username or email"
+- inputText: "runtime.user@example.com"
+# Same keyboard-covers-form fix as the Android flow, but simulators
+# with a hardware keyboard show nothing to hide, so tolerate that.
+- hideKeyboard:
+    optional: true
+- tapOn: "Password"
+- inputText: "runtime-pass-123"
+- hideKeyboard:
+    optional: true
+# The realm header pushes the button below the fold on small screens;
+# text lookup fails until it is scrolled into view.
+- scrollUntilVisible:
+    element:
+      text: "Sign In"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Sign In"
+# Back in the app, the authenticated operation list comes from the live
+# API over the bearer token the session just minted.
+# Wait for the list itself, then scroll: the operation sits below the
+# fold in the FlatList, so a bare visible-wait never fires.
+- extendedWaitUntil:
+    visible: "Merge PDFs"
+    timeout: 120000
+- scrollUntilVisible:
+    element:
+      text: "PDF to JPEG"
+    direction: DOWN
+    timeout: 30000
+- assertVisible: "PDF to JPEG"
+- tapOn: "PDF to JPEG"
+- assertVisible: "Choose file and run"
+- tapOn: "Choose file and run"
+# The sample was placed in the On My iPhone provider storage by the
+# workflow. On the current runner image (iOS 26) the system document
+# picker opens on its Recents tab (empty on a fresh simulator), so switch to the
+# Browse tab first, then open On My iPhone unless Browse already shows
+# the sample.
+- extendedWaitUntil:
+    visible: "Browse"
+    timeout: 30000
+- tapOn: "Browse"
+- waitForAnimationToEnd:
+    timeout: 5000
+- runFlow:
+    when:
+      notVisible: "runtime-sample.*"
+    commands:
+      - extendedWaitUntil:
+          visible: "On My iPhone"
+          timeout: 15000
+      - tapOn: "On My iPhone"
+# The iOS 26 Files grid hides extensions and labels the sample
+# "runtime-sample"; match with or without the extension.
+- extendedWaitUntil:
+    visible: "runtime-sample.*"
+    timeout: 15000
+- tapOn: "runtime-sample.*"
+# The app runs the operation server-side, writes the result ZIP and
+# shows its own result line with a Share button. Maestro matches text
+# as a full regular expression, so the pattern covers the file name.
+- extendedWaitUntil:
+    visible: "Done: .+"
+    timeout: 120000

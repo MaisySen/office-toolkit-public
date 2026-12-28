@@ -1,0 +1,65 @@
+name: oidc-e2e
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/oidc-e2e.yml"
+      - "office_toolkit/**"
+      - "requirements.txt"
+      - "scripts/**"
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  keycloak-journey:
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Start Keycloak (dev mode) and Mailpit
+        run: |
+          docker run -d --name keycloak --network host \
+            -e KC_BOOTSTRAP_ADMIN_USERNAME=admin \
+            -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+            quay.io/keycloak/keycloak:26.8.1@sha256:5b716eb782c3d27e9a8f4b201ca7d97f88c5a1078079b990a45eaadeb29b5898 \
+            start-dev --hostname http://localhost:8080 --http-enabled true
+          docker run -d --name mailpit --network host axllent/mailpit:v1.35.1@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:8080/realms/master >/dev/null && break
+            sleep 3
+          done
+          curl -sf http://localhost:8080/realms/master >/dev/null || { echo 'keycloak readiness check failed'; exit 1; }
+          for i in $(seq 1 20); do
+            curl -sf http://localhost:8025/api/v1/messages >/dev/null && break
+            sleep 2
+          done
+          curl -sf http://localhost:8025/api/v1/messages >/dev/null || { echo 'mailpit readiness check failed'; exit 1; }
+          echo "keycloak and mailpit ready"
+      - name: Install toolkit
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libreoffice-writer libreoffice-calc tesseract-ocr >/dev/null
+          pip install -r requirements.txt
+      - name: Install Playwright chromium
+        run: |
+          pip install playwright
+          sudo env "PATH=$PATH" python -m playwright install-deps chromium
+          python -m playwright install chromium
+      - name: Run the full journey
+        run: |
+          python scripts/keycloak_ci_journey.py > /tmp/journey.log 2>&1 || {
+            echo 'Local OIDC journey failed'
+            exit 1
+          }
+        env:
+          KC_ADMIN: admin
+          KC_ADMIN_PASSWORD: admin

@@ -1,0 +1,98 @@
+appId: org.example.officetoolkit
+---
+# Real sign-in against the live Keycloak on the runner (via the
+# emulator's host alias 10.0.2.2) in a Chrome Custom Tab, then the
+# authenticated operation screen.
+- launchApp:
+    clearState: true
+- assertVisible: "Sign in"
+- tapOn: "Sign in"
+# A cold emulator can route the first custom-tab hand-off through
+# Chrome's first-run welcome; the optional tap waits out Maestro's 7s
+# optional lookup and skips cleanly once Chrome is warm, and Chrome
+# continues to the pending login URL after the dismissal.
+- tapOn:
+    text: "Use without an account"
+    optional: true
+- extendedWaitUntil:
+    visible: "Username or email"
+    timeout: 45000
+- tapOn: "Username or email"
+- inputText: "runtime.user@example.com"
+# With the keyboard open, the password label tap does not move focus
+# (the input went into the username field) and the Sign In button sits
+# under the keyboard. Close it between fields so each tap lands on a
+# stable, visible target.
+- hideKeyboard
+- tapOn: "Password"
+- inputText: "runtime-pass-123"
+- hideKeyboard
+# The realm header pushes the button below the fold on small screens;
+# text lookup fails until it is scrolled into view.
+- scrollUntilVisible:
+    element:
+      text: "Sign In"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Sign In"
+# Wait for the list itself, then scroll: the operation sits below the
+# fold in the FlatList, so a bare visible-wait never fires.
+- extendedWaitUntil:
+    visible: "Merge PDFs"
+    timeout: 60000
+- scrollUntilVisible:
+    element:
+      text: "PDF to JPEG"
+    direction: DOWN
+    timeout: 30000
+- assertVisible: "PDF to JPEG"
+- tapOn: "PDF to JPEG"
+- assertVisible: "Choose file and run"
+- tapOn: "Choose file and run"
+# The system picker opens on Recent, but adb-pushed files are not in
+# MediaStore; go through the Downloads root instead.
+- extendedWaitUntil:
+    visible: "Show roots"
+    timeout: 30000
+- tapOn: "Show roots"
+- extendedWaitUntil:
+    visible: "Downloads"
+    timeout: 15000
+- tapOn: "Downloads"
+- extendedWaitUntil:
+    visible: "runtime-sample.pdf"
+    timeout: 15000
+- tapOn: "runtime-sample.pdf"
+# Maestro text selectors are full regular expressions: "Done:" never
+# matches the rendered "Done: pages-jpeg.zip", which is why the result
+# line looked invisible after the picker closed even though the
+# uiautomator dump held it. Match the whole line instead and stay in the
+# same app task: a launchApp here stops the app by default and resets
+# navigation to the operation list.
+# The app runs the operation server-side, writes the result ZIP and
+# shows its own result line with a Share button. The system chooser
+# is not exposed to Maestro's hierarchy (proven: "Sharing 1 file" was
+# on screen while the text lookup failed), so read the app's result
+# line, then exercise Share and dismiss the sheet without asserting
+# system text.
+- extendedWaitUntil:
+    visible: "Done: .+"
+    timeout: 120000
+- tapOn: "Share"
+# The chooser opens asynchronously in its own window, which hides the
+# app's hierarchy from Maestro. Wait until it is up, so the back press
+# dismisses it instead of landing before it opens (the sheet then stays
+# over the app, as a failure dump showed). Then press back until the
+# app's result line is readable again, at most three times.
+- extendedWaitUntil:
+    notVisible: "Done: .+"
+    timeout: 15000
+- repeat:
+    while:
+      notVisible: "Done: .+"
+    times: 3
+    commands:
+      - back
+      - waitForAnimationToEnd:
+          timeout: 3000
+- assertVisible: "Done: .+"

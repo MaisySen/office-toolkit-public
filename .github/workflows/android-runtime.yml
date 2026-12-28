@@ -1,0 +1,245 @@
+name: android-runtime
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/android-runtime.yml"
+      - "scripts/**"
+      - "mobile/**"
+      - "office_toolkit/**"
+      - "requirements.txt"
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Install the toolkit's Python dependencies
+        run: pip install -r requirements.txt
+      - name: Download Keycloak, Mailpit and Maestro
+        run: |
+          curl --retry 3 -sfL -o /tmp/kc.tar.gz \
+            https://github.com/keycloak/keycloak/releases/download/26.8.1/keycloak-26.8.1.tar.gz
+          echo '4e2740b181faa2ea623a1c2ecf00855935311e546046e2f857615a47ed24cbe8  /tmp/kc.tar.gz' | shasum -a 256 -c -
+          tar -xzf /tmp/kc.tar.gz -C /tmp
+          curl --retry 3 -sfL -o /tmp/mailpit.tar.gz \
+            https://github.com/axllent/mailpit/releases/download/v1.35.1/mailpit-linux-amd64.tar.gz
+          echo 'f4c0d62fcb32faa9747037990dc7667a255224055c9ed482511448fd85e94e20  /tmp/mailpit.tar.gz' | shasum -a 256 -c -
+          tar -xzf /tmp/mailpit.tar.gz -C /tmp mailpit
+          curl --retry 3 -sfL -o /tmp/maestro.zip \
+            https://github.com/mobile-dev-inc/Maestro/releases/download/cli-2.14.0/maestro.zip
+          echo '8ec4d45b57d8fe1cabac5063fba93fe8badd1b0768a01918be2c192b28b96500  /tmp/maestro.zip' | shasum -a 256 -c -
+          unzip -q -o /tmp/maestro.zip -d /tmp
+          echo "$(find /tmp -maxdepth 1 -type d -name 'maestro*' | head -1)/bin" >> "$GITHUB_PATH"
+      - name: Gate SDK components and license text BEFORE any acceptance
+        # Refuses (exit 1) before sdkmanager runs if any of the five
+        # components left the stable channel, carries any license other
+        # than android-sdk-license, or if the license text hash no
+        # longer equals the approved pin recorded in the script.
+        run: |
+          python3 scripts/ci_android_license.py \
+            --write-license-file "$ANDROID_HOME/licenses/android-sdk-license" \
+            'build-tools;37.0.0' platform-tools 'platforms;android-34' \
+            emulator 'system-images;android-34;google_apis;x86_64'
+      - name: Install the five components (stdin closed)
+        # sdkmanager never sees an acceptance answer: the gate step
+        # pre-recorded the validated license by the exact hash sdkmanager
+        # computes, and stdin is closed so any unexpected prompt fails on
+        # EOF instead of being accepted. The post-check asserts that no
+        # license file other than the seeded one appears.
+        run: |
+          ls "$ANDROID_HOME/licenses" | sort > /tmp/licenses.before
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            'build-tools;37.0.0' platform-tools 'platforms;android-34' \
+            emulator 'system-images;android-34;google_apis;x86_64' \
+            < /dev/null > /tmp/sdk-install.log 2>&1
+          ls "$ANDROID_HOME/licenses" | sort > /tmp/licenses.after
+          # Only NEWLY created license files may appear, and the only
+          # permitted new one is android-sdk-license itself. Runner
+          # images may ship other preexisting license files; those are
+          # not ours to judge and are ignored.
+          NEW=$(comm -13 /tmp/licenses.before /tmp/licenses.after)
+          for f in $NEW; do
+            test "$f" = "android-sdk-license" \
+              || { echo "unexpected license accepted: $f"; exit 1; }
+          done
+      - name: Install JS dependencies
+        working-directory: mobile
+        run: npm ci
+      - name: Generate the native Android project (emulator endpoints)
+        working-directory: mobile
+        run: npx expo prebuild --platform android --non-interactive --no-install --clean
+        env:
+          CI: 1
+          TOOLKIT_OIDC_ISSUER: http://10.0.2.2:8080/realms/office-toolkit
+          TOOLKIT_API_BASE_URL: http://10.0.2.2:5000
+      - name: Align Kotlin with the version React Native actually applies
+        working-directory: mobile/android
+        run: echo "android.kotlinVersion=1.9.24" >> gradle.properties
+      - name: Build debug APK with the runner's preinstalled Android SDK
+        working-directory: mobile/android
+        # expo-constants' createExpoConfig gradle task re-evaluates
+        # app.config.js at BUILD time and bundles assets/app.config into
+        # the APK; without these the embedded endpoints fall back to
+        # app.json's localhost defaults (evidenced by scanning the APK).
+        env:
+          TOOLKIT_OIDC_ISSUER: http://10.0.2.2:8080/realms/office-toolkit
+          TOOLKIT_API_BASE_URL: http://10.0.2.2:5000
+        run: ./gradlew assembleDebug --no-daemon
+      - name: Start Keycloak, Mailpit and the toolkit app
+        timeout-minutes: 10
+        run: |
+          # 10.0.2.2 is a numeric IP: /etc/hosts only maps NAMES, so a
+          # hosts entry can never make it local. Bind it to loopback
+          # instead, so runner-side tooling (issuer check, the toolkit
+          # app's OIDC discovery) can use the exact URL the emulator app
+          # will use, and KC derives the same issuer from the request
+          # host either way.
+          sudo ip addr add 10.0.2.2/32 dev lo || true
+          # start-dev binds 127.0.0.1 only; the emulator-facing issuer is
+          # 10.0.2.2 (bound to lo above), so KC must listen on every
+          # interface for runner-side and emulator-side requests to agree.
+          # Keep comment lines out of the env-var continuation block below.
+          KC_BOOTSTRAP_ADMIN_USERNAME=admin \
+          KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+          /tmp/keycloak-26.8.1/bin/kc.sh start-dev --http-port 8080 \
+            --http-host 0.0.0.0 > /tmp/kc.log 2>&1 &
+          /tmp/mailpit --listen 127.0.0.1:8025 --smtp-listen 127.0.0.1:1025 > /tmp/mailpit.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -sf --max-time 5 http://localhost:8080/realms/master >/dev/null && break
+            sleep 2
+          done
+          curl -sf --max-time 5 http://localhost:8080/realms/master >/dev/null \
+            || { echo 'kc readiness check failed'; exit 1; }
+          # Fail in seconds, not after grant retries, if the bootstrap admin
+          # was never created (for example a broken env-var prefix above).
+          grep -q 'Created temporary admin user' /tmp/kc.log || {
+            echo 'bootstrap admin user missing from kc.log'
+            exit 1
+          }
+          KC_BASE=http://localhost:8080 \
+          PUBLIC_ISSUER=http://10.0.2.2:8080/realms/office-toolkit \
+            python3 scripts/ci_runtime_stack.py > /tmp/stack.log 2>&1 \
+            || { echo 'kc readiness check failed'; exit 1; }
+      - name: Start Metro and warm the android bundle
+        timeout-minutes: 8
+        working-directory: mobile
+        env:
+          CI: 1
+        run: |
+          # react-native 0.76's cli.js is a deprecation shim without the
+          # start command; the Expo CLI owns Metro in this project.
+          # The debug app takes Constants.expoConfig from the manifest
+          # Metro serves, and Metro evaluates app.config.js with ITS own
+          # environment - without these the app falls back to app.json's
+          # localhost issuer and the auth tab opens localhost:8080, which
+          # the emulator cannot reach (evidenced: ERR_CONNECTION_REFUSED).
+          TOOLKIT_OIDC_ISSUER=http://10.0.2.2:8080/realms/office-toolkit \
+          TOOLKIT_API_BASE_URL=http://10.0.2.2:5000 \
+          nohup npx expo start --host lan --port 8081 \
+            > /tmp/metro.log 2>&1 &
+          for i in $(seq 1 45); do
+            curl -sf --max-time 5 http://127.0.0.1:8081/status \
+              | grep -q 'packager-status:running' && break
+            sleep 2
+          done
+          curl -sf --max-time 5 http://127.0.0.1:8081/status \
+            | grep -q 'packager-status:running' \
+            || { echo 'metro readiness check failed'; exit 1; }
+          # Bundle once here so the app launch does not pay the full
+          # bundling cost on the UI thread while Maestro watches.
+          curl -sf --max-time 300 \
+            'http://127.0.0.1:8081/.expo/.virtual-metro-entry.bundle?platform=android&dev=true&hot=false&lazy=true&minify=false&transform.engine=hermes&transform.bytecode=1&unstable_transformProfile=hermes-stable' \
+            -o /dev/null || { echo 'metro readiness check failed'; exit 1; }
+      - name: Boot the emulator and install the APK
+        timeout-minutes: 15
+        run: |
+          # avdmanager on current cmdline-tools exits 0 without creating
+          # anything (with or without --device, with or without the
+          # hardware-profile prompt), so write the AVD definition files
+          # directly; the emulator only needs these two files to boot.
+          test -d "$ANDROID_HOME/system-images/android-34/google_apis/x86_64" || {
+            echo 'android-34 google_apis x86_64 system image is missing:'
+            ls "$ANDROID_HOME/system-images" 2>/dev/null || true
+            exit 1
+          }
+          mkdir -p "$HOME/.android/avd/ci.avd"
+          cat > "$HOME/.android/avd/ci.ini" <<AVDEOF
+          avd.ini.encoding=UTF-8
+          path=$HOME/.android/avd/ci.avd
+          path.rel=avd/ci.avd
+          target=android-34
+          AVDEOF
+          cat > "$HOME/.android/avd/ci.avd/config.ini" <<CFGEOF
+          AvdId=ci
+          PlayStore.enabled=false
+          abi.type=x86_64
+          avd.ini.displayname=ci
+          avd.ini.encoding=UTF-8
+          disk.dataPartition.size=4G
+          hw.cpu.arch=x86_64
+          hw.keyboard=yes
+          hw.ramSize=2048
+          image.sysdir.1=system-images/android-34/google_apis/x86_64/
+          tag.display=Google APIs
+          tag.id=google_apis
+          CFGEOF
+          test -w /dev/kvm || sudo chown "$(id -u)" /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -avd ci -no-window -no-metrics \
+            -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim > /tmp/emulator.log 2>&1 &
+          timeout 420 "$ANDROID_HOME/platform-tools/adb" wait-for-device \
+            || { echo 'emulator never appeared on adb'; exit 1; }
+          timeout 420 "$ANDROID_HOME/platform-tools/adb" \
+            shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 2; done' \
+            || { echo 'emulator boot never completed'; exit 1; }
+      - name: Install the app and drive sign-in
+        timeout-minutes: 15
+        run: |
+          "$ANDROID_HOME/platform-tools/adb" install -r mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          # Seed the input the flow picks through the system document
+          # picker. adb push skips MediaStore, so the flow navigates to
+          # the Downloads root instead of relying on Recent.
+          python3 -c "from reportlab.pdfgen import canvas; c = canvas.Canvas('/tmp/runtime-sample.pdf'); c.drawString(72, 720, 'runtime proof page'); c.save()"
+          "$ANDROID_HOME/platform-tools/adb" push /tmp/runtime-sample.pdf /sdcard/Download/runtime-sample.pdf
+          maestro test mobile/e2e/android-runtime.yaml > /tmp/flow.log 2>&1 || { echo 'UI flow failed'; exit 1; }
+      - name: Verify the app's converted pages
+        run: |
+          ADB="$ANDROID_HOME/platform-tools/adb"
+          APP_ID=org.example.officetoolkit
+          OUT=$("$ADB" shell run-as "$APP_ID" ls files | tr -d '\r' | grep -E '^pages-jpeg[[:alnum:]_.-]*[.]zip$' | head -1)
+          test -n "$OUT" || { echo 'No converted output'; exit 1; }
+          "$ADB" exec-out run-as "$APP_ID" cat "files/$OUT" > /tmp/op-output
+          python3 - <<'PYEOF'
+          import io, zipfile
+          from PIL import Image
+
+          with zipfile.ZipFile("/tmp/op-output") as archive:
+              pages = [n for n in archive.namelist() if n.lower().endswith((".jpg", ".jpeg"))]
+              assert pages, "No JPEG pages in ZIP"
+              for name in pages:
+                  with Image.open(io.BytesIO(archive.read(name))) as page:
+                      assert page.format == "JPEG", "Unexpected page format"
+                      page.load()
+              print(f"Validated {len(pages)} JPEG page(s)")
+          PYEOF
